@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import cookieSession from "cookie-session";
 import Database from "better-sqlite3";
+import { createClient, type Client } from "@libsql/client";
 import express, { type RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
@@ -20,12 +21,10 @@ if (!sessionSecret || sessionSecret.length < 32) {
 }
 
 const expectedPasswordBuffer = Buffer.from(teamPassword);
-const databasePath = resolve(process.env.DATABASE_PATH ?? "./data/testnest.sqlite");
-mkdirSync(dirname(databasePath), { recursive: true });
+const databaseUrl = process.env.DATABASE_URL?.trim();
+const databaseAuthToken = process.env.DATABASE_AUTH_TOKEN?.trim();
 
-const database = new Database(databasePath);
-database.pragma("journal_mode = WAL");
-database.exec(`
+const createTableSql = `
   CREATE TABLE IF NOT EXISTS test_cases (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -38,7 +37,51 @@ database.exec(`
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )
-`);
+`;
+
+type SqlArg = string | number | null | Uint8Array;
+let remoteClient: Client | null = null;
+let localDb: Database.Database | null = null;
+
+const databaseReady = (async () => {
+  if (databaseUrl) {
+    remoteClient = createClient({ url: databaseUrl, authToken: databaseAuthToken });
+    await remoteClient.execute(createTableSql);
+  } else {
+    const databasePath = resolve(process.env.DATABASE_PATH ?? "./data/testnest.sqlite");
+    mkdirSync(dirname(databasePath), { recursive: true });
+    localDb = new Database(databasePath);
+    localDb.pragma("journal_mode = WAL");
+    localDb.exec(createTableSql);
+  }
+})();
+
+async function dbAll(sql: string, args: SqlArg[] = []): Promise<CaseRow[]> {
+  await databaseReady;
+  if (remoteClient) {
+    const result = await remoteClient.execute({ sql, args });
+    return result.rows as unknown as CaseRow[];
+  }
+  return localDb!.prepare(sql).all(...args) as CaseRow[];
+}
+
+async function dbGet(sql: string, args: SqlArg[] = []): Promise<CaseRow | undefined> {
+  await databaseReady;
+  if (remoteClient) {
+    const result = await remoteClient.execute({ sql, args });
+    return result.rows[0] as unknown as CaseRow | undefined;
+  }
+  return localDb!.prepare(sql).get(...args) as CaseRow | undefined;
+}
+
+async function dbRun(sql: string, args: SqlArg[] = []): Promise<number> {
+  await databaseReady;
+  if (remoteClient) {
+    const result = await remoteClient.execute({ sql, args });
+    return Number(result.rowsAffected);
+  }
+  return localDb!.prepare(sql).run(...args).changes;
+}
 
 const app = express();
 app.use(express.json({ limit: "32kb" }));
@@ -109,6 +152,10 @@ function formatCase(row: CaseRow) {
   };
 }
 
+function paramId(value: string | string[]): string {
+  return Array.isArray(value) ? (value[0] ?? "") : value;
+}
+
 function passwordMatches(candidate: unknown): boolean {
   if (typeof candidate !== "string") return false;
   const candidateBuffer = Buffer.from(candidate);
@@ -137,14 +184,12 @@ app.post("/api/logout", requireAuth, (request, response) => {
   response.status(204).end();
 });
 
-app.get("/api/cases", requireAuth, (_request, response) => {
-  const rows = database
-    .prepare("SELECT * FROM test_cases ORDER BY updated_at DESC")
-    .all() as CaseRow[];
+app.get("/api/cases", requireAuth, async (_request, response) => {
+  const rows = await dbAll("SELECT * FROM test_cases ORDER BY updated_at DESC");
   response.json(rows.map(formatCase));
 });
 
-app.post("/api/cases", requireAuth, (request, response) => {
+app.post("/api/cases", requireAuth, async (request, response) => {
   const parsed = caseSchema.safeParse(request.body);
   if (!parsed.success) {
     response.status(400).json({ error: "Please check the fields and try again." });
@@ -153,76 +198,84 @@ app.post("/api/cases", requireAuth, (request, response) => {
 
   const now = new Date().toISOString();
   const testCase = { id: randomUUID(), ...parsed.data };
-  database
-    .prepare(
-      `INSERT INTO test_cases
-        (id, title, module, release, steps, expected_result, priority, created_at, updated_at)
-       VALUES
-        (@id, @title, @module, @release, @steps, @expectedResult, @priority, @now, @now)`,
-    )
-    .run({ ...testCase, now });
+  await dbRun(
+    `INSERT INTO test_cases
+      (id, title, module, release, steps, expected_result, priority, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'not-run', ?, ?)`,
+    [
+      testCase.id,
+      testCase.title,
+      testCase.module,
+      testCase.release,
+      testCase.steps,
+      testCase.expectedResult,
+      testCase.priority,
+      now,
+      now,
+    ],
+  );
 
-  const row = database
-    .prepare("SELECT * FROM test_cases WHERE id = ?")
-    .get(testCase.id) as CaseRow;
-  response.status(201).json(formatCase(row));
+  const row = await dbGet("SELECT * FROM test_cases WHERE id = ?", [testCase.id]);
+  response.status(201).json(formatCase(row!));
 });
 
-app.put("/api/cases/:id", requireAuth, (request, response) => {
+app.put("/api/cases/:id", requireAuth, async (request, response) => {
   const parsed = caseSchema.safeParse(request.body);
   if (!parsed.success) {
     response.status(400).json({ error: "Please check the fields and try again." });
     return;
   }
 
-  const result = database
-    .prepare(
-      `UPDATE test_cases
-       SET title = @title, module = @module, release = @release, steps = @steps,
-           expected_result = @expectedResult, priority = @priority, updated_at = @now
-       WHERE id = @id`,
-    )
-    .run({ ...parsed.data, now: new Date().toISOString(), id: request.params.id });
+  const changes = await dbRun(
+    `UPDATE test_cases
+     SET title = ?, module = ?, release = ?, steps = ?, expected_result = ?, priority = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      parsed.data.title,
+      parsed.data.module,
+      parsed.data.release,
+      parsed.data.steps,
+      parsed.data.expectedResult,
+      parsed.data.priority,
+      new Date().toISOString(),
+      paramId(request.params.id),
+    ],
+  );
 
-  if (result.changes === 0) {
+  if (changes === 0) {
     response.status(404).json({ error: "That test case could not be found." });
     return;
   }
 
-  const row = database
-    .prepare("SELECT * FROM test_cases WHERE id = ?")
-    .get(request.params.id) as CaseRow;
-  response.json(formatCase(row));
+  const row = await dbGet("SELECT * FROM test_cases WHERE id = ?", [paramId(request.params.id)]);
+  response.json(formatCase(row!));
 });
 
-app.patch("/api/cases/:id/status", requireAuth, (request, response) => {
+app.patch("/api/cases/:id/status", requireAuth, async (request, response) => {
   const parsed = statusSchema.safeParse(request.body);
   if (!parsed.success) {
     response.status(400).json({ error: "Choose a valid test result." });
     return;
   }
 
-  const result = database
-    .prepare("UPDATE test_cases SET status = ?, updated_at = ? WHERE id = ?")
-    .run(parsed.data.status, new Date().toISOString(), request.params.id);
+  const changes = await dbRun(
+    "UPDATE test_cases SET status = ?, updated_at = ? WHERE id = ?",
+    [parsed.data.status, new Date().toISOString(), paramId(request.params.id)],
+  );
 
-  if (result.changes === 0) {
+  if (changes === 0) {
     response.status(404).json({ error: "That test case could not be found." });
     return;
   }
 
-  const row = database
-    .prepare("SELECT * FROM test_cases WHERE id = ?")
-    .get(request.params.id) as CaseRow;
-  response.json(formatCase(row));
+  const row = await dbGet("SELECT * FROM test_cases WHERE id = ?", [paramId(request.params.id)]);
+  response.json(formatCase(row!));
 });
 
-app.delete("/api/cases/:id", requireAuth, (request, response) => {
-  const result = database
-    .prepare("DELETE FROM test_cases WHERE id = ?")
-    .run(request.params.id);
+app.delete("/api/cases/:id", requireAuth, async (request, response) => {
+  const changes = await dbRun("DELETE FROM test_cases WHERE id = ?", [paramId(request.params.id)]);
 
-  if (result.changes === 0) {
+  if (changes === 0) {
     response.status(404).json({ error: "That test case could not be found." });
     return;
   }
@@ -239,7 +292,8 @@ if (process.env.NODE_ENV === "production") {
 }
 
 function closeDatabase() {
-  database.close();
+  localDb?.close();
+  void remoteClient?.close();
 }
 
 export { app, closeDatabase };

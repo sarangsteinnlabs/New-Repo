@@ -12,7 +12,16 @@ Requires Node.js 22 or newer.
 4. Start the app with `npm run dev`.
 5. Open `http://localhost:5173` and sign in with the team password.
 
-The password is shared by the team. Change it by updating `APP_PASSWORD` and restarting the server. Case data is stored in `DATABASE_PATH` (defaults to `data/testnest.sqlite`).
+The password is shared by the team. Change it by updating `APP_PASSWORD` and restarting the server. Case data is stored locally in `DATABASE_PATH` (defaults to `data/testnest.sqlite`), or in a hosted libSQL/Turso database when `DATABASE_URL` and `DATABASE_AUTH_TOKEN` are set.
+
+## Free hosting without a credit card (Koyeb + Turso)
+
+1. Create a free database at https://turso.tech (no card required) and copy its `libsql://...` URL and auth token.
+2. Create a free Web Service on https://www.koyeb.com from this GitHub repo (no card required):
+   - Build command: `npm install && npm run build`
+   - Run command: `npm start`
+   - Env vars: `NODE_ENV=production`, `APP_PASSWORD` (12+ chars), `SESSION_SECRET` (32+ random chars), `DATABASE_URL`, `DATABASE_AUTH_TOKEN`.
+3. Your team gets a free `https://<app>.koyeb.app` URL with data persisted in Turso.
 
 ## Build and run
 
