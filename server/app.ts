@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import cookieSession from "cookie-session";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import { createClient, type Client } from "@libsql/client";
 import express, { type RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -48,9 +48,10 @@ const databaseReady = (async () => {
     remoteClient = createClient({ url: databaseUrl, authToken: databaseAuthToken });
     await remoteClient.execute(createTableSql);
   } else {
+    const { default: DatabaseImpl } = await import("better-sqlite3");
     const databasePath = resolve(process.env.DATABASE_PATH ?? "./data/testnest.sqlite");
     mkdirSync(dirname(databasePath), { recursive: true });
-    localDb = new Database(databasePath);
+    localDb = new DatabaseImpl(databasePath);
     localDb.pragma("journal_mode = WAL");
     localDb.exec(createTableSql);
   }
