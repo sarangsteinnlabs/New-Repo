@@ -8,6 +8,8 @@ import {
   CirclePlus,
   ClipboardCheck,
   ClipboardList,
+  Eye,
+  EyeOff,
   FlaskConical,
   Layers3,
   LayoutDashboard,
@@ -1135,6 +1137,7 @@ function CaseFormModal({
 
 function LoginScreen({ error, onSignIn }: { error: string; onSignIn: (password: string) => Promise<void> }) {
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -1163,16 +1166,26 @@ function LoginScreen({ error, onSignIn }: { error: string; onSignIn: (password: 
         <p className="login-copy">Small checks. Big difference.</p>
         <form onSubmit={(event) => void submit(event)} className="login-form">
           <label htmlFor="team-password">Team password</label>
-          <input
-            autoComplete="current-password"
-            id="team-password"
-            minLength={1}
-            placeholder="Enter your team's password"
-            required
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
+          <div className="password-field">
+            <input
+              autoComplete="current-password"
+              id="team-password"
+              minLength={1}
+              placeholder="Enter your team's password"
+              required
+              type={showPassword ? "text" : "password"}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+            <button
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              className="password-toggle"
+              type="button"
+              onClick={() => setShowPassword((visible) => !visible)}
+            >
+              {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+            </button>
+          </div>
           {error && <p className="login-error" role="alert">{error}</p>}
           <button className="primary-button login-submit" type="submit" disabled={loading}>
             {loading ? "Opening your nest…" : <>Come on in <span>→</span></>}

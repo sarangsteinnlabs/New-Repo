@@ -89,6 +89,7 @@ async function dbRun(sql: string, args: SqlArg[] = []): Promise<number> {
 }
 
 const app = express();
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "32kb" }));
 app.use(
   cookieSession({
