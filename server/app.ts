@@ -49,7 +49,11 @@ const databaseReady = (async () => {
     await remoteClient.execute(createTableSql);
   } else {
     const { default: DatabaseImpl } = await import("better-sqlite3");
-    const databasePath = resolve(process.env.DATABASE_PATH ?? "./data/testnest.sqlite");
+    const defaultPath =
+      process.env.NODE_ENV === "production" || process.env.VERCEL
+        ? "/tmp/testnest.sqlite"
+        : "./data/testnest.sqlite";
+    const databasePath = resolve(process.env.DATABASE_PATH ?? defaultPath);
     mkdirSync(dirname(databasePath), { recursive: true });
     localDb = new DatabaseImpl(databasePath);
     localDb.pragma("journal_mode = WAL");
